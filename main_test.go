@@ -8,42 +8,58 @@ import (
 	"testing"
 
 	"golang.org/x/text/encoding/japanese"
-	"golang.org/x/text/transform"
 )
 
 func TestSanitize(t *testing.T) {
 	tests := []struct {
 		name     string
 		input    string
+		normKana bool
 		expected string
 	}{
 		{
 			name:     "full-width numbers to half-width",
 			input:    "０９０-１２３４-５６７８",
+			normKana: false,
 			expected: "090-1234-5678",
 		},
 		{
 			name:     "full-width alphabet to half-width",
 			input:    "ＡＢＣ-１２３",
+			normKana: false,
 			expected: "ABC-123",
 		},
 		{
 			name:     "preserve kanji and kana",
 			input:    "東京都千代田区丸の内１-１-１",
+			normKana: false,
 			expected: "東京都千代田区丸の内1-1-1",
 		},
 		{
 			name:     "preserve full-width spaces",
 			input:    "山田 太郎",
+			normKana: false,
 			expected: "山田 太郎",
+		},
+		{
+			name:     "half-width katakana preserved when normKana is false",
+			input:    "ﾃｽﾄ",
+			normKana: false,
+			expected: "ﾃｽﾄ",
+		},
+		{
+			name:     "half-width katakana folded when normKana is true",
+			input:    "ﾃｽﾄ",
+			normKana: true,
+			expected: "テスト",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := sanitize(tt.input)
+			got := sanitize(tt.input, tt.normKana)
 			if got != tt.expected {
-				t.Errorf("sanitize(%q) = %q; want %q", tt.input, got, tt.expected)
+				t.Errorf("sanitize(%q, %v) = %q; want %q", tt.input, tt.normKana, got, tt.expected)
 			}
 		})
 	}
@@ -55,23 +71,22 @@ func TestConverter_Run(t *testing.T) {
 	inPath := filepath.Join(tmpDir, "input_sjis.csv")
 	outPath := filepath.Join(tmpDir, "output_utf8.csv")
 
-	// Shift_JIS エンコード済みサンプルデータを作成
-	rawShiftJIS := "ID,氏名,電話番号\n０００１,山田 太郎,０９０-１２３４-５６７８\n"
-
-	var buf bytes.Buffer
-	w := transform.NewWriter(&buf, japanese.ShiftJIS.NewEncoder())
-	if _, err := w.Write([]byte(rawShiftJIS)); err != nil {
-		t.Fatalf("failed to write shift-jis data: %v", err)
+	// テスト用 Shift_JIS データの作成 (動的にエンコード)
+	rawUTF8 := "ID,氏名,フリガナ\n０００１,山田 太郎,ﾔﾏﾀﾞ\n"
+	encoder := japanese.ShiftJIS.NewEncoder()
+	sjisBytes, err := encoder.Bytes([]byte(rawUTF8))
+	if err != nil {
+		t.Fatalf("failed to encode shift-jis test data: %v", err)
 	}
-	w.Close()
 
-	if err := os.WriteFile(inPath, buf.Bytes(), 0644); err != nil {
+	if err := os.WriteFile(inPath, sjisBytes, 0644); err != nil {
 		t.Fatalf("failed to create temp input file: %v", err)
 	}
 
 	c := &Converter{
-		inPath:  inPath,
-		outPath: outPath,
+		inPath:   inPath,
+		outPath:  outPath,
+		normKana: true,
 	}
 
 	if err := c.Run(); err != nil {
@@ -89,15 +104,12 @@ func TestConverter_Run(t *testing.T) {
 		t.Errorf("expected UTF-8 BOM prefix, got %v", result[:3])
 	}
 
-	// 変換後テキストの検証
-	content := string(result[3:])
-	if !strings.Contains(content, "0001") {
-		t.Errorf("expected normalized digit '0001', got content:\n%s", content)
-	}
-	if !strings.Contains(content, "090-1234-5678") {
-		t.Errorf("expected normalized phone number '090-1234-5678', got content:\n%s", content)
-	}
-	if !strings.Contains(content, "山田 太郎") {
-		t.Errorf("expected Japanese name preserved, got content:\n%s", content)
+	// 改行コードを吸収して検証
+	content := string(bytes.TrimPrefix(result, bom))
+	content = strings.ReplaceAll(content, "\r\n", "\n")
+
+	want := "0001,山田 太郎,ヤマダ"
+	if !strings.Contains(content, want) {
+		t.Errorf("expected content to contain %q, got:\n%s", want, content)
 	}
 }
