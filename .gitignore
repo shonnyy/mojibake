@@ -1,0 +1,18 @@
+# Binaries & Executables
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+mojibake
+
+# Test output files
+*_output.csv
+cleaned_*.csv
+sample_*.csv
+
+# OS / Editor specific
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
