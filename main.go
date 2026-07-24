@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"encoding/csv"
 	"flag"
 	"fmt"
@@ -9,10 +8,13 @@ import (
 	"os"
 	"strings"
 
+	"github.com/saintfish/chardet"
+	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/japanese"
+	"golang.org/x/text/encoding/unicode"
 	"golang.org/x/text/transform"
-	"golang.org/x/text/width"
 	"golang.org/x/text/unicode/norm"
+	"golang.org/x/text/width"
 )
 
 // utf8BOM は、Excel等での文字化け（Mojibake）を防ぐためのUTF-8 BOMヘッダ
@@ -26,7 +28,7 @@ type Converter struct {
 
 func main() {
 	var (
-		in   = flag.String("i", "", "入力ファイルパス (Shift_JIS/CP932)")
+		in   = flag.String("i", "", "入力ファイルパス")
 		out  = flag.String("o", "", "出力ファイルパス (UTF-8)")
 		kana = flag.Bool("kana", false, "半角カタカナを全角カタカナに変換する")
 	)
@@ -54,13 +56,12 @@ func main() {
 	}
 }
 
-// Run はCSVの文字コード変換および正規化処理を実行する
+// Run はCSVの文字コード自動判別、変換および正規化処理を実行する
 func (c *Converter) Run() error {
-	r, err := os.Open(c.inPath)
+	rawBytes, err := os.ReadFile(c.inPath)
 	if err != nil {
-		return fmt.Errorf("open input: %w", err)
+		return fmt.Errorf("read input file: %w", err)
 	}
-	defer r.Close()
 
 	w, err := os.Create(c.outPath)
 	if err != nil {
@@ -73,9 +74,14 @@ func (c *Converter) Run() error {
 		return fmt.Errorf("write BOM: %w", err)
 	}
 
-	// Shift_JIS から UTF-8 へのデコードストリームを作成
-	dec := japanese.ShiftJIS.NewDecoder()
-	tr := transform.NewReader(bufio.NewReader(r), dec)
+	// 文字コードの自動検出
+	enc, err := detectEncoding(rawBytes)
+	if err != nil {
+		return fmt.Errorf("detect encoding: %w", err)
+	}
+
+	// デコードストリームを作成
+	tr := transform.NewReader(bytesReader(rawBytes), enc.NewDecoder())
 
 	cr := csv.NewReader(tr)
 	cw := csv.NewWriter(w)
@@ -101,6 +107,33 @@ func (c *Converter) Run() error {
 
 	cw.Flush()
 	return cw.Error()
+}
+
+// detectEncoding はバイト配列から文字コードを自動検出して対応する encoding.Encoding を返す
+func detectEncoding(b []byte) (encoding.Encoding, error) {
+	detector := chardet.NewTextDetector()
+	result, err := detector.DetectBest(b)
+	if err != nil {
+		// 検出に失敗した場合は安全のため Shift_JIS (CP932) にフォールバック
+		return japanese.ShiftJIS, nil
+	}
+
+	switch strings.ToUpper(result.Charset) {
+	case "UTF-8", "UTF8":
+		return unicode.UTF8, nil
+	case "EUC-JP":
+		return japanese.EUCJP, nil
+	case "SHIFT_JIS", "CP932":
+		return japanese.ShiftJIS, nil
+	default:
+		// 未知またはレガシーな文字コード判定の場合は Shift_JIS をデフォルトフォールバックとする
+		return japanese.ShiftJIS, nil
+	}
+}
+
+// bytesReader は []byte から io.Reader を生成するヘルパー
+func bytesReader(b []byte) io.Reader {
+	return strings.NewReader(string(b))
 }
 
 // sanitize は全角英数を半角に正規化し、必要に応じて半角カナを全角に変換する
